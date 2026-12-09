@@ -17,8 +17,8 @@ import Project as p
 
 T0 = 0.05                                      # start time of the smooth case
 T = 0.2                                        # length of each run, whole number of every dt
-DTS = (0.02, 0.01, 0.005, 0.0025)
-DT_REF = DTS[-1] / 64
+DTS = (0.02, 0.01, 0.005, 0.0025, 0.00125, 0.000625, 0.0003125)
+DT_REF = DTS[-1] / 16
 
 
 def march(A, b, u0, dt, t_end, method):
@@ -47,11 +47,11 @@ fig, axes = plt.subplots(1, 2, figsize=(11, 4.5), sharey=True)
 for ax, (name, u0) in zip(axes, cases):
     ref = march(A, b, u0, DT_REF, T, 'CN')
     print("\n%s" % name)
-    print("%8s %11s %6s %11s %6s" % ('dt', 'BE error', 'order', 'CN error', 'order'))
+    print("%9s %11s %6s %11s %6s" % ('dt', 'BE error', 'order', 'CN error', 'order'))
 
     err = {m: [rms(march(A, b, u0, dt, T, m) - ref) for dt in DTS] for m in ('BE', 'CN')}
     for k, dt in enumerate(DTS):
-        line = "%8.4f" % dt
+        line = "%9.7f" % dt
         for m in ('BE', 'CN'):
             order = np.log2(err[m][k-1] / err[m][k]) if k else np.nan
             line += " %11.3e %6.2f" % (err[m][k], order)

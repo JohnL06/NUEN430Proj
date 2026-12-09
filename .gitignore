@@ -182,3 +182,6 @@ cython_debug/
 
 # generated figures
 results/
+
+# report kept out of the repository
+NUEN430 Report.docx

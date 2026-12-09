@@ -143,10 +143,14 @@ def boundary_flux(u2d, D, u_left, u_right):
 
 # ---------------------------------------------------------------- logo case
 
-def plot_field(field, title, fname, label, Lx=1.0, Ly=1.0, **kw):
+def plot_field(field, title, fname, label, Lx=1.0, Ly=1.0, outline=None, **kw):
     import matplotlib.pyplot as plt
     fig, ax = plt.subplots(figsize=(6, 5))
     im = ax.imshow(field.T, origin='lower', extent=(0, Lx, 0, Ly), **kw)
+    if outline is not None:                                   # logo edges
+        x = (np.arange(outline.shape[0]) + 0.5) * Lx / outline.shape[0]
+        y = (np.arange(outline.shape[1]) + 0.5) * Ly / outline.shape[1]
+        ax.contour(x, y, outline.T.astype(float), levels=[0.5], colors='white', linewidths=0.6)
     ax.set(title=title, xlabel='x (m)', ylabel='y (m)')
     fig.colorbar(im, ax=ax, label=label)
     fig.tight_layout()
@@ -175,12 +179,15 @@ def run_logo(factors=(1, 2, 4), dt=0.005, t_end=2.5, t_long=15.0,
                  np.nanmax(arr), np.isnan(arr).sum()))
 
         tag = '%d.png' % N
+        logo = D > D.min()
         plot_field(D, 'Material map %dx%d' % (N, N), out('material_' + tag),
                    'D (m^2/s)', cmap='gray_r')
-        plot_field(uss, 'Steady state', out('steady_' + tag), 'u', vmin=0, vmax=1)
+        plot_field(uss, 'Steady state', out('steady_' + tag), 'u', outline=logo,
+                   vmin=0, vmax=1)
         for t, u in res['snapshots'].items():
-            plot_field(u, 't = %g s' % t, out('u_t%g_' % t + tag), 'u', vmin=0, vmax=1)
-        plot_field(arr, '10% arrival time', out('arrival_' + tag), 't (s)')
+            plot_field(u, 't = %g s' % t, out('u_t%g_' % t + tag), 'u', outline=logo,
+                       vmin=0, vmax=1)
+        plot_field(arr, '10% arrival time', out('arrival_' + tag), 't (s)', outline=logo)
 
         if r == factors[0]:
             be = run_transient(D, h, 1.0, 0.0, dt, t_end, method='BE')['arrival']

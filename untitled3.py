@@ -24,7 +24,6 @@ def source_term(X, Y, t, D):
     u = exact_u(X, Y, t)
     return (-1.0 + 2.0 * (np.pi ** 2) * D) * u
 
-BC = {'left': lambda y:0, 'right': lambda y:0}
 T=.5
 E = []
 H=[]
@@ -33,20 +32,19 @@ for N in (8, 16, 32, 64, 128, 256):
     H.append(h)
     X, Y = np.meshgrid(x, y, indexing='ij')
     D = np.ones_like(X)
-    us =p.solve_steady(D, h, BC, q=2*np.pi**2*D*exact_u(X, Y, 0))
+    us =p.solve_steady(D, h, 0, 0, q=2*np.pi**2*D*exact_u(X, Y, 0))
     row = [abs(us - exact_u(X, Y, 0)).max()]
     
-    A, bbc =p.assemble(D, h, BC)
-    M =p.mass_matrix(N, N, h)
+    A, bbc =p.assemble(D, h, 0, 0)
     for m in ('BE', 'CN'):
         dt = .1*h if m == 'CN' else .1*h**2*N/8
         nst = round(T/dt); dt = T/nst
-        lu, rhs =p.build_stepper(A, M, dt, m)
+        lu, rhs =p.build_stepper(A, dt, m)
         u =p.FLATTEN(exact_u(X, Y, 0))
         for n in range(nst):
             t0, t1 = n*dt, (n+1)*dt
             qq = source_term(X, Y, t1, D) if m =='BE' else .5* (source_term(X, Y, t0, D) + source_term(X, Y, t1, D))
-            u = lu.solve(rhs(u, bbc+p.source_vector(qq, h)))
+            u = lu.solve(rhs(u, bbc+p.FLATTEN(qq)))
         row.append(abs(p.UNFLATTEN(u, N, N) -exact_u(X, Y, T)).max())
         
     E.append(row)
@@ -61,19 +59,18 @@ for N in (8, 16, 32, 64, 128, 256):
     x, y, h = p.make_mesh(N, N, 1, 1)
     X, Y = np.meshgrid(x, y, indexing='ij')
     D = np.ones_like(X)
-    A, bbc = p.assemble(D, h, BC)
-    M = p.mass_matrix(N, N, h)
+    A, bbc = p.assemble(D, h, 0, 0)
     for m in ('BE', 'CN'):
         errs = []
         for dt in dts_sweep:
             nst = round(T / dt)
             dt_step = T / nst
-            lu, rhs = p.build_stepper(A, M, dt_step, m)
+            lu, rhs = p.build_stepper(A, dt_step, m)
             u = p.FLATTEN(exact_u(X, Y, 0))
             for n in range(nst):
                 t0, t1 = n * dt_step, (n + 1) * dt_step
                 qq = source_term(X, Y, t1, D) if m == 'BE' else 0.5 * (source_term(X, Y, t0, D) + source_term(X, Y, t1, D))
-                u = lu.solve(rhs(u, bbc + p.source_vector(qq, h)))
+                u = lu.solve(rhs(u, bbc + p.FLATTEN(qq)))
             errs.append(abs(p.UNFLATTEN(u, N, N) - exact_u(X, Y, T)).max())
         err_dt[m][N] = np.array(errs)
 

@@ -1,15 +1,11 @@
-import argparse
-from pathlib import Path
 import numpy as np
 import scipy.sparse as sp
-import scipy.sparse.linalg as spla
-import matplotlib.pyplot as plt
 from PIL import Image
 
 
 # Material Map Generation & Refinement
-def create_logo_material_map(image_path=None, base_res=(80, 80), D_bg=0.05, D_logo=2.5):
-if image_path is None:
+def create_logo_material_map(image_path=None, base_res=(100, 100), D_bg=0.05, D_logo=2.5):
+    if image_path is None:
         raise ValueError("ERROR: NO IMG DETECTED. Provide a valid 'image_path'.")
 
     img = Image.open(image_path).convert("L").resize((base_res[1], base_res[0]))
@@ -32,8 +28,8 @@ def refine_material_map(D_base, factor):
 
 
 
-def build_fv_diffusion_matrix(D, Lx=1.0, Ly=0.8, u_left=1.0, u_right=0.0):
-Ny, Nx = D.shape
+def build_fv_diffusion_matrix(D, Lx=1.0, Ly=1.0, u_left=1.0, u_right=0.0):
+    Ny, Nx = D.shape
     dx = Lx / Nx
     dy = Ly / Ny
     N = Nx * Ny

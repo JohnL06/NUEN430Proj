@@ -12,9 +12,15 @@ conventions
   arrays are (Nx, Ny), so transpose image data on load
   flat index k = i + Nx*j, N = Nx*Ny unknowns
 """
+import os
 import numpy as np
 import scipy.sparse as sp
 import scipy.sparse.linalg as spla
+from Image_Map_Matrix import (build_fv_diffusion_matrix, create_logo_material_map,
+                              refine_material_map)
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LOGO = os.path.join(HERE, 'SEC_LOGO_TAMJU.png')
 
 
 # ---------------------------------------------------------------- mesh
@@ -31,73 +37,47 @@ FLATTEN   = lambda u2d: u2d.ravel(order='F')                               # (Nx
 UNFLATTEN = lambda u, Nx, Ny: u.reshape((Nx, Ny), order='F')              # N -> (Nx,Ny)
 
 
-# ---------------------------------------------------------------- faces
+# ---------------------------------------------------------------- material map
 
-harmonic_mean = lambda a, b: 2*a*b / (a +b) if a + b > 0 else 0.0
+# image rows run top down, solver wants (Nx, Ny) with y up
+def load_logo_map(path=LOGO, factor=1):
+    D, _ = create_logo_material_map(path)
+    return refine_material_map(D, factor)[::-1].T
+
 
 # ---------------------------------------------------------------- assembly
 
-# A u = b for the steady -div(D grad u) part
+# du/dt = A u + b + q
 # D  (Nx, Ny) cell coefficients, h cell size
-# bc {'left': g(y), 'right': g(y)} Dirichlet values, top/bottom zero flux
-# returns A (CSR, N x N) and b (boundary contributions only)
-def assemble(D, h, bc):
+# left/right Dirichlet constants, top/bottom zero flux
+# returns A (CSC, N x N) and b (boundary contributions only)
+def assemble(D, h, u_left, u_right):
     Nx, Ny = D.shape
-    N = Nx * Ny
-    _, y, _ = make_mesh(Nx, Ny, Nx*h, Ny*h)
-
-    rows, cols, vals = [], [], []
-    b = np.zeros(N)
-
-    for j in range(Ny):
-        for i in range(Nx):
-            k = INDEX(i, j, Nx)
-            for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):     # E, W, N, S
-                ii, jj = i + di, j + dj
-
-                if 0 <= ii < Nx and 0 <= jj < Ny:                   # interior face
-                    nbr = INDEX(ii, jj, Nx)
-                    Df = harmonic_mean(D[i, j], D[ii, jj])
-                    rows += [k, k]
-                    cols += [k, nbr]
-                    vals += [Df, -Df]
-
-                elif ii < 0 or ii >= Nx:                            # left/right Dirichlet
-                    ub = (bc['left'] if ii < 0 else bc['right'])(y[j])
-                    rows.append(k) 
-                    cols.append(k) 
-                    vals.append(2*D[i, j])
-                    b[k] += 2*D[i, j]*ub
-                # top/bottom zero flux, nothing to add
-
-    A = sp.coo_matrix((vals, (rows, cols)), shape=(N, N)).tocsr()
-    return A, b
-
-source_vector = lambda q, h: FLATTEN(q)*h**2
-
-mass_matrix = lambda Nx, Ny, h: h**2*sp.identity(Nx*Ny, format='csc')
+    return build_fv_diffusion_matrix(D.T, Lx=Nx*h, Ly=Ny*h,       # builder wants (Ny, Nx)
+                                     u_left=u_left, u_right=u_right)
 
 
 # ---------------------------------------------------------------- steady
 
-def solve_steady(D, h, bc, q=None):
+def solve_steady(D, h, u_left, u_right, q=None):
     Nx, Ny = D.shape
-    A, b = assemble(D, h, bc)
+    A, b = assemble(D, h, u_left, u_right)
     if q is not None:
-        b = b + source_vector(q, h)
-    return UNFLATTEN(spla.spsolve(A, b), Nx, Ny)
+        b = b + FLATTEN(q)
+    return UNFLATTEN(spla.spsolve(-A, b), Nx, Ny)
 
 
 # ---------------------------------------------------------------- transient
 
 # returns (lu, rhs) so one step is  u_new = lu.solve(rhs(u, b))
 # factor once here, matrix doesn't change between steps
-#   BE: left = M/dt + A,  rhs = (M/dt) u + b
-def build_stepper(A, M, dt, method):
+#   BE: left = I/dt - A,  rhs = (I/dt) u + b
+def build_stepper(A, dt, method):
+    I = sp.identity(A.shape[0], format='csc')
     if method == 'BE':
-        L, R = M/dt + A, M/dt
+        L, R = I/dt - A, I/dt
     elif method == 'CN':
-        L, R = M/dt + 0.5*A, M/dt - 0.5*A
+        L, R = I/dt - 0.5*A, I/dt + 0.5*A
     else:
         raise ValueError(method)
     lu = spla.splu(sp.csc_matrix(L))
@@ -105,30 +85,32 @@ def build_stepper(A, M, dt, method):
 
 # march from u0 (default cold) to t_end
 # returns final u, snapshots {t: u2d}, arrival map
-# (first t where u >= arrival_frac*u_steady, nan if never)
-def run_transient(D, h, bc, dt, t_end, method='BE', q=None,
+# (time u first reaches arrival_frac*u_steady, linear between steps, nan if never)
+def run_transient(D, h, u_left, u_right, dt, t_end, method='BE', q=None,
                   u0=None, snap_times=(), arrival_frac=0.1):
     Nx, Ny = D.shape
     N = Nx * Ny
-    A, b = assemble(D, h, bc)
+    A, b = assemble(D, h, u_left, u_right)
     if q is not None:
-        b = b + source_vector(q, h)
-    M = mass_matrix(Nx, Ny, h)
-    lu, rhs = build_stepper(A, M, dt, method)
+        b = b + FLATTEN(q)
+    lu, rhs = build_stepper(A, dt, method)
 
     u = np.zeros(N) if u0 is None else FLATTEN(u0)
-    uss = FLATTEN(solve_steady(D, h, bc, q))
-    arrival = np.full(N, np.nan)
+    uss = FLATTEN(solve_steady(D, h, u_left, u_right, q))
+    target = arrival_frac*uss
+    arrival = np.where(u >= target, 0.0, np.nan)
 
     snaps = {}
     snap_times = sorted(snap_times)
     nsteps = int(round(t_end / dt))
 
     for n in range(1, nsteps + 1):
-        u = lu.solve(rhs(u, b))
+        u_old = u
+        u = lu.solve(rhs(u_old, b))
         t = n * dt
-        new = np.isnan(arrival) & (u >= arrival_frac*uss)
-        arrival[new] = t
+        new = np.isnan(arrival) & (u >= target)
+        frac = (target[new] - u_old[new]) / (u[new] - u_old[new])
+        arrival[new] = t - dt + frac*dt
         while snap_times and t >= snap_times[0] - 1e-12:
             snaps[snap_times.pop(0)] = UNFLATTEN(u.copy(), Nx, Ny)
 
@@ -139,28 +121,72 @@ def run_transient(D, h, bc, dt, t_end, method='BE', q=None,
 
 # ---------------------------------------------------------------- diagnostics
 
-# symmetry, positive diagonal, zero row sums away from Dirichlet edges
+# symmetry, negative diagonal, zero row sums away from Dirichlet edges
 def check_matrix(A, D, verbose=1):
     Nx, Ny = D.shape
     sym = abs(A - A.T).max()
-    diag_ok = (A.diagonal() > 0).all()
+    diag_ok = (A.diagonal() < 0).all()
     rowsum = UNFLATTEN(np.asarray(A.sum(axis=1)).ravel(), Nx, Ny)
     rs = abs(rowsum[1:-1, :]).max() if Nx > 2 else 0.0
     if verbose:
-        print("max|A-A^T| = %.2e   diag>0: %s   max|row sum| interior = %.2e"
+        print("max|A-A^T| = %.2e   diag<0: %s   max|row sum| interior = %.2e"
               % (sym, diag_ok, rs))
     return sym, diag_ok, rs
 
 # inflow through left/right, same Dirichlet face formula as assemble
 # steady: FL + FR + sum(q h^2) = 0,  q = 0 -> FL = -FR
-def boundary_flux(u2d, D, h, bc):
-    Nx, Ny = D.shape
-    _, y, _ = make_mesh(Nx, Ny, Nx*h, Ny*h)
-    gL = np.array([bc['left'](yj) for yj in y])
-    gR = np.array([bc['right'](yj) for yj in y])
-    FL = np.sum(2*D[0, :]  * (gL - u2d[0, :]))
-    FR = np.sum(2*D[-1, :] * (gR - u2d[-1, :]))
+def boundary_flux(u2d, D, u_left, u_right):
+    FL = np.sum(2*D[0, :]  * (u_left  - u2d[0, :]))
+    FR = np.sum(2*D[-1, :] * (u_right - u2d[-1, :]))
     return FL, FR
+
+
+# ---------------------------------------------------------------- logo case
+
+def plot_field(field, title, fname, label, Lx=1.0, Ly=1.0, **kw):
+    import matplotlib.pyplot as plt
+    fig, ax = plt.subplots(figsize=(6, 5))
+    im = ax.imshow(field.T, origin='lower', extent=(0, Lx, 0, Ly), **kw)
+    ax.set(title=title, xlabel='x (m)', ylabel='y (m)')
+    fig.colorbar(im, ax=ax, label=label)
+    fig.tight_layout()
+    fig.savefig(fname, dpi=200)
+    plt.close(fig)
+
+
+# left = 1, right = 0, cold start, CN; figures go to outdir
+def run_logo(factors=(1, 2, 4), dt=0.005, t_end=2.5, t_long=15.0,
+             snap_times=(0.05, 0.25, 1.0, 2.5), outdir=os.path.join(HERE, 'results')):
+    os.makedirs(outdir, exist_ok=True)
+    out = lambda name: os.path.join(outdir, name)
+
+    for r in factors:
+        D = load_logo_map(factor=r)
+        N = D.shape[0]
+        h = 1.0 / N
+        uss = solve_steady(D, h, 1.0, 0.0)
+        res = run_transient(D, h, 1.0, 0.0, dt, t_end, method='CN',
+                            snap_times=snap_times)
+        FL, FR = boundary_flux(uss, D, 1.0, 0.0)
+        arr = res['arrival']
+        print("%dx%d  max|u(%g)-uss| = %.3e  FL = %.6f  FR = %.6f  "
+              "max arrival = %.4f s  not arrived: %d"
+              % (N, N, t_end, abs(res['u'] - uss).max(), FL, FR,
+                 np.nanmax(arr), np.isnan(arr).sum()))
+
+        tag = '%d.png' % N
+        plot_field(D, 'Material map %dx%d' % (N, N), out('material_' + tag),
+                   'D (m^2/s)', cmap='gray_r')
+        plot_field(uss, 'Steady state', out('steady_' + tag), 'u', vmin=0, vmax=1)
+        for t, u in res['snapshots'].items():
+            plot_field(u, 't = %g s' % t, out('u_t%g_' % t + tag), 'u', vmin=0, vmax=1)
+        plot_field(arr, '10% arrival time', out('arrival_' + tag), 't (s)')
+
+        if r == factors[0]:
+            be = run_transient(D, h, 1.0, 0.0, dt, t_end, method='BE')['arrival']
+            print("    max arrival difference CN vs BE: %.3e s" % np.nanmax(abs(arr - be)))
+            late = run_transient(D, h, 1.0, 0.0, dt, t_long, method='CN')['u']
+            print("    max|u(%g)-uss| = %.3e" % (t_long, abs(late - uss).max()))
 
 
 # ---------------------------------------------------------------- beep boop
@@ -170,12 +196,11 @@ if __name__ == "__main__":
 
     # u = 1 on both sides, q = 0, so u = 1 everywhere
     D = np.ones((3, 3))
-    BC1 = {'left': lambda y: 1.0, 'right': lambda y: 1.0}
-    A, b = assemble(D, h=1/3, bc=BC1)
+    A, b = assemble(D, 1/3, 1.0, 1.0)
     print("test 1, constant solution")
     print(A.toarray())                              # check rows by hand
     check_matrix(A, D)
-    print(solve_steady(D, 1/3, BC1))
+    print(solve_steady(D, 1/3, 1.0, 1.0))
 
     print('#################################################################################################')
 
@@ -183,7 +208,11 @@ if __name__ == "__main__":
     NX = NY = 8
     x, y, h = make_mesh(NX, NY, 1.0, 1.0)
     D = np.ones((NX, NY))
-    BC2 = {'left': lambda y: 0.0, 'right': lambda y: 1.0}
-    u = solve_steady(D, h, BC2)
+    u = solve_steady(D, h, 0.0, 1.0)
     print("test 2, linear in x")
     print("max err  %.2e" % abs(u - x[:, None]).max())
+
+    print('#################################################################################################')
+
+    print("logo case")
+    run_logo()
